@@ -110,8 +110,8 @@ static PLT_THREAD requestIdrFrameThread;
 static PLT_THREAD controlReceiveThread;
 static PLT_THREAD asyncCallbackThread;
 static atomic_uint lastSeenFrame;
-static bool stopping;
-static bool disconnectPending;
+static atomic_bool stopping;
+static atomic_bool disconnectPending;
 static bool encryptedControlStream;
 static atomic_bool hdrEnabled;
 static SS_HDR_METADATA hdrMetadata;
@@ -335,7 +335,7 @@ static bool supportsIdrFrameRequest;
 
 // Initializes the control stream
 int initializeControlStream(void) {
-    stopping = false;
+    atomic_store_explicit(&stopping, false, memory_order_relaxed);
     PltCreateEvent(&idrFrameRequiredEvent);
     LbqInitializeLinkedBlockingQueue(&referenceFrameControlQueue, 20);
     LbqInitializeLinkedBlockingQueue(&frameFecStatusQueue, 8); // Limits number of frame status reports per periodic ping interval
@@ -382,7 +382,7 @@ int initializeControlStream(void) {
     atomic_store_explicit(&lastEnetRttVariance, 0, memory_order_relaxed);
 
     atomic_store_explicit(&lastSeenFrame, 0, memory_order_relaxed);
-    disconnectPending = false;
+    atomic_store_explicit(&disconnectPending, false, memory_order_relaxed);
     intervalGoodFrameCount = 0;
     intervalTotalFrameCount = 0;
     intervalStartTimeMs = 0;
@@ -411,7 +411,7 @@ static void freeBasicLbqList(PLINKED_BLOCKING_QUEUE_ENTRY entry) {
 
 // Cleans up control stream
 void destroyControlStream(void) {
-    LC_ASSERT(stopping);
+    LC_ASSERT(atomic_load_explicit(&stopping, memory_order_relaxed));
     PltDestroyCryptoContext(encryptionCtx);
     PltDestroyCryptoContext(decryptionCtx);
     PltCloseEvent(&idrFrameRequiredEvent);
@@ -1099,7 +1099,7 @@ static int ignoreDisconnectIntercept(ENetHost* host, ENetEvent* event) {
 
         if ((disconnect->header.command & ENET_PROTOCOL_COMMAND_MASK) == ENET_PROTOCOL_COMMAND_DISCONNECT) {
             Limelog("ENet disconnect event pending\n");
-            disconnectPending = true;
+            atomic_store_explicit(&disconnectPending, true, memory_order_relaxed);
             if (event) {
                 event->type = ENET_EVENT_TYPE_NONE;
             }
@@ -1361,7 +1361,7 @@ static void controlReceiveThreadFunc(void* context) {
         if (err == 0) {
             // Handle a pending disconnect after unsuccessfully polling
             // for new events to handle.
-            if (disconnectPending) {
+            if (atomic_load_explicit(&disconnectPending, memory_order_relaxed)) {
                 PltLockMutex(&enetMutex);
                 // Wait 100 ms for pending receives after a disconnect and
                 // 1 second for the pending disconnect to be processed after
@@ -1862,7 +1862,7 @@ static void requestIdrFrameFunc(void* context) {
         PltWaitForEvent(&idrFrameRequiredEvent);
         PltClearEvent(&idrFrameRequiredEvent);
 
-        if (stopping) {
+        if (atomic_load_explicit(&stopping, memory_order_relaxed)) {
             // Bail if we're stopping
             return;
         }
@@ -1877,7 +1877,7 @@ static void requestIdrFrameFunc(void* context) {
 
 // Stops the control stream
 int stopControlStream(void) {
-    stopping = true;
+    atomic_store_explicit(&stopping, true, memory_order_relaxed);
     LbqSignalQueueShutdown(&referenceFrameControlQueue);
     LbqSignalQueueShutdown(&frameFecStatusQueue);
     LbqSignalQueueDrain(&asyncCallbackQueue);
@@ -2239,7 +2239,7 @@ int startControlStream(void) {
 
     err = PltCreateThread("CtrlAsyncCb", asyncCallbackThreadFunc, NULL, &asyncCallbackThread);
     if (err != 0) {
-        stopping = true;
+        atomic_store_explicit(&stopping, true, memory_order_relaxed);
         PltSetEvent(&idrFrameRequiredEvent);
 
         if (ctlSock != INVALID_SOCKET) {
@@ -2276,7 +2276,7 @@ int startControlStream(void) {
     if (isReferenceFrameInvalidationEnabled()) {
         err = PltCreateThread("InvRefFrames", referenceFrameControlFunc, NULL, &invalidateRefFramesThread);
         if (err != 0) {
-            stopping = true;
+            atomic_store_explicit(&stopping, true, memory_order_relaxed);
             PltSetEvent(&idrFrameRequiredEvent);
             LbqSignalQueueShutdown(&asyncCallbackQueue);
 
