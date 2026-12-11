@@ -109,6 +109,7 @@ static PLT_THREAD invalidateRefFramesThread;
 static PLT_THREAD requestIdrFrameThread;
 static PLT_THREAD controlReceiveThread;
 static PLT_THREAD asyncCallbackThread;
+static uint32_t lastGoodFrame;
 static atomic_uint lastSeenFrame;
 static atomic_bool stopping;
 static atomic_bool disconnectPending;
@@ -381,6 +382,7 @@ int initializeControlStream(void) {
     atomic_store_explicit(&lastEnetRtt, 0, memory_order_relaxed);
     atomic_store_explicit(&lastEnetRttVariance, 0, memory_order_relaxed);
 
+    lastGoodFrame = 0;
     atomic_store_explicit(&lastSeenFrame, 0, memory_order_relaxed);
     atomic_store_explicit(&disconnectPending, false, memory_order_relaxed);
     intervalGoodFrameCount = 0;
@@ -472,6 +474,7 @@ void connectionDetectedFrameLoss(uint32_t startFrame, uint32_t endFrame) {
 // When we receive a frame, update the number of our current frame
 // and send ACK control message if the frame is LTR
 void connectionReceivedCompleteFrame(uint32_t frameIndex, bool frameIsLTR) {
+    lastGoodFrame = frameIndex;
     intervalGoodFrameCount++;
 
     if (frameIsLTR && IS_SUNSHINE() && isReferenceFrameInvalidationEnabled()) {
