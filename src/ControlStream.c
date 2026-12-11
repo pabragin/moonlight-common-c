@@ -109,7 +109,7 @@ static PLT_THREAD invalidateRefFramesThread;
 static PLT_THREAD requestIdrFrameThread;
 static PLT_THREAD controlReceiveThread;
 static PLT_THREAD asyncCallbackThread;
-static uint32_t lastSeenFrame;
+static atomic_uint lastSeenFrame;
 static bool stopping;
 static bool disconnectPending;
 static bool encryptedControlStream;
@@ -381,7 +381,7 @@ int initializeControlStream(void) {
     atomic_store_explicit(&lastEnetRtt, 0, memory_order_relaxed);
     atomic_store_explicit(&lastEnetRttVariance, 0, memory_order_relaxed);
 
-    lastSeenFrame = 0;
+    atomic_store_explicit(&lastSeenFrame, 0, memory_order_relaxed);
     disconnectPending = false;
     intervalGoodFrameCount = 0;
     intervalTotalFrameCount = 0;
@@ -515,19 +515,20 @@ void connectionSendFrameFecStatus(PSS_FRAME_FEC_STATUS fecStatus) {
 }
 
 void connectionSawFrame(uint32_t frameIndex) {
-    LC_ASSERT_VT(!isBefore32(frameIndex, lastSeenFrame));
+    uint32_t prevLastSeenFrame = atomic_load_explicit(&lastSeenFrame, memory_order_relaxed);
+    LC_ASSERT_VT(!isBefore32(frameIndex, prevLastSeenFrame));
 
     uint64_t now = PltGetMillis();
 
     // Suppress connection status warnings for the first sampling period
     // to allow the network and host to settle.
-    if (lastSeenFrame == 0) {
-        lastSeenFrame = frameIndex;
+    if (prevLastSeenFrame == 0) {
+        atomic_store_explicit(&lastSeenFrame, frameIndex, memory_order_relaxed);
         firstFrameTimeMs = now;
         return;
     }
     else if (now - firstFrameTimeMs < CONN_STATUS_SAMPLE_PERIOD) {
-        lastSeenFrame = frameIndex;
+        atomic_store_explicit(&lastSeenFrame, frameIndex, memory_order_relaxed);
         return;
     }
 
@@ -556,8 +557,8 @@ void connectionSawFrame(uint32_t frameIndex) {
         intervalGoodFrameCount = intervalTotalFrameCount = 0;
     }
 
-    intervalTotalFrameCount += frameIndex - lastSeenFrame;
-    lastSeenFrame = frameIndex;
+    intervalTotalFrameCount += frameIndex - prevLastSeenFrame;
+    atomic_store_explicit(&lastSeenFrame, frameIndex, memory_order_relaxed);
 }
 
 // Reads an NV control stream packet from the TCP connection
@@ -1553,7 +1554,7 @@ static void controlReceiveThreadFunc(void* context) {
                         terminationErrorCode = ML_ERROR_PROTECTED_CONTENT;
                         break;
                     case 0x80030023: // NVST_DISCONN_SERVER_TERMINATED_CLOSED
-                        if (lastSeenFrame != 0) {
+                        if (atomic_load_explicit(&lastSeenFrame, memory_order_relaxed) != 0) {
                             // Pass error code 0 to notify the client that this was not an error
                             terminationErrorCode = ML_ERROR_GRACEFUL_TERMINATION;
                         }
@@ -1578,7 +1579,7 @@ static void controlReceiveThreadFunc(void* context) {
 
                     // SERVER_TERMINATED_INTENDED
                     if (terminationReason == 0x0100) {
-                        if (lastSeenFrame != 0) {
+                        if (atomic_load_explicit(&lastSeenFrame, memory_order_relaxed) != 0) {
                             // Pass error code 0 to notify the client that this was not an error
                             terminationErrorCode = ML_ERROR_GRACEFUL_TERMINATION;
                         }
